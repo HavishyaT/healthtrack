@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HealthTrack</title>
+<style>
+:root{--bg:#f6f7f4;--card:#fff;--ink:#1d2b2a;--mut:#5b6b69;--line:#dfe5e2;--acc:#0f766e;--err:#b42318;--errbg:#fef3f2}
+@media (prefers-color-scheme:dark){:root{--bg:#121a19;--card:#1a2423;--ink:#e8f0ee;--mut:#9fb2af;--line:#2c3a38;--acc:#2dd4bf;--err:#fda29b;--errbg:#3a1a17}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 16px 48px}
+h1{margin:0 0 4px;font-size:1.6rem}h2{font-size:1.05rem;margin:0 0 12px}
+.sub{color:var(--mut);margin:0 0 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+label{display:block;font-size:.85rem;color:var(--mut);margin-bottom:4px}
+input,button{font:inherit;color:inherit}
+input[type=text],input[type=number]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.row{display:grid;grid-template-columns:2fr 1fr auto;gap:12px;align-items:end}
+@media (max-width:600px){.row{grid-template-columns:1fr}}
+button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:9px 16px;cursor:pointer}
+@media (prefers-color-scheme:dark){button{color:#06201d}}
+button:disabled{opacity:.6;cursor:wait}
+.banner{border-radius:8px;padding:10px 12px;margin-bottom:12px;display:none}
+.banner.error{display:block;background:var(--errbg);color:var(--err)}
+.banner.ok{display:block;background:#e6f4ef;color:#0b5b4f}
+.field-err{color:var(--err);font-size:.85rem;min-height:1.1em}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}
+th{font-size:.8rem;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.empty{color:var(--mut);padding:12px 0}
+svg text{fill:var(--mut);font-size:11px}
+</style>
+</head>
+<body>
+<main>
+<h1>HealthTrack</h1>
+<p class="sub">Log how you feel and share the trend with your care team.</p>
+
+<div class="card">
+  <label for="pid">Patient ID</label>
+  <input type="text" id="pid" value="patient-1" maxlength="64">
+  <div class="field-err" id="pid-err"></div>
+</div>
+
+<div class="card">
+  <h2>Log a symptom</h2>
+  <div id="banner" class="banner" role="alert"></div>
+  <div class="row">
+    <div><label for="desc">Symptom</label><input type="text" id="desc" maxlength="500" placeholder="e.g. Headache"><div class="field-err" id="desc-err"></div></div>
+    <div><label for="sev">Severity (1-10)</label><input type="number" id="sev" min="1" max="10" step="1"><div class="field-err" id="sev-err"></div></div>
+    <div><button id="add">Add</button><div class="field-err"></div></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Average severity, last 30 days</h2>
+  <div class="scroll"><div id="chart"></div></div>
+</div>
+
+<div class="card">
+  <h2>Your log</h2>
+  <div class="scroll"><table id="tbl"><thead><tr><th>When</th><th>Symptom</th><th>Severity</th></tr></thead><tbody></tbody></table></div>
+  <div id="empty" class="empty" hidden>No symptoms logged yet.</div>
+</div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const base = () => `/api/patients/${encodeURIComponent($("pid").value.trim())}`;
+
+function banner(msg, kind) { const b = $("banner"); b.textContent = msg; b.className = "banner " + (msg ? kind : ""); }
+function fieldErrors(map) { ["pid","desc","sev"].forEach(k => $(k + "-err").textContent = map[k] || ""); }
+
+async function api(path, opts) {
+  let res;
+  try { res = await fetch(base() + path, opts); }
+  catch { throw { message: "Network problem: could not reach the server. Check your connection and try again." }; }
+  let body = null;
+  try { body = await res.json(); } catch {}
+  if (!res.ok) throw { message: (body && body.error) || `Server error (${res.status}). Please try again.`, field: body && body.field };
+  return body;
+}
+
+function renderTable(logs) {
+  const tb = $("tbl").tBodies[0]; tb.replaceChildren();
+  $("empty").hidden = logs.length > 0;
+  for (const l of logs) {   // ascending: newest at the bottom
+    const tr = tb.insertRow();
+    tr.insertCell().textContent = new Date(l.timestamp).toLocaleString();
+    tr.insertCell().textContent = l.description;
+    tr.insertCell().textContent = l.severity;
+  }
+}
+
+function renderChart(points) {
+  const W = 760, H = 240, L = 34, R = 10, T = 10, B = 28;
+  const day0 = new Date(); day0.setUTCHours(0,0,0,0); day0.setUTCDate(day0.getUTCDate() - 29);
+  const x = i => L + (W - L - R) * i / 29, y = v => T + (H - T - B) * (1 - (v - 1) / 9);
+  const idx = d => Math.round((Date.parse(d + "T00:00:00Z") - day0) / 864e5);
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Average severity per day">`;
+  for (let v = 1; v <= 10; v += 3) s += `<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" opacity=".12"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${v}</text>`;
+  [0, 10, 20, 29].forEach(i => { const d = new Date(+day0 + i * 864e5); s += `<text x="${x(i)}" y="${H-8}" text-anchor="middle">${d.toLocaleDateString(undefined,{month:"short",day:"numeric",timeZone:"UTC"})}</text>`; });
+  const pts = points.map(p => [x(idx(p.day)), y(p.average), p]).filter(p => p[0] >= L - 1);
+  if (pts.length > 1) s += `<polyline fill="none" stroke="var(--acc)" stroke-width="2.5" points="${pts.map(p => p[0] + "," + p[1]).join(" ")}"/>`;
+  pts.forEach(p => s += `<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="var(--acc)"><title>${p[2].day}: avg ${p[2].average} (${p[2].count} log${p[2].count > 1 ? "s" : ""})</title></circle>`);
+  s += "</svg>";
+  $("chart").innerHTML = pts.length ? s : '<div class="empty">No data in the last 30 days.</div>';
+}
+
+async function load() {
+  fieldErrors({});
+  if (!$("pid").value.trim()) { fieldErrors({ pid: "Enter a patient ID." }); return; }
+  try {
+    const [logs, trend] = await Promise.all([api("/symptoms"), api("/trend")]);
+    renderTable(logs.logs); renderChart(trend.points); banner("");
+  } catch (e) { banner(e.message, "error"); if (e.field === "patient_id") fieldErrors({ pid: e.message }); }
+}
+
+$("add").addEventListener("click", async () => {
+  const desc = $("desc").value.trim(), sevRaw = $("sev").value, sev = Number(sevRaw);
+  const errs = {};
+  if (!$("pid").value.trim()) errs.pid = "Enter a patient ID.";
+  if (!desc) errs.desc = "Please describe the symptom.";
+  if (sevRaw === "" || !Number.isInteger(sev) || sev < 1 || sev > 10) errs.sev = "Enter a whole number 1-10.";
+  fieldErrors(errs); banner("");
+  if (Object.keys(errs).length) return;
+  $("add").disabled = true;
+  try {
+    await api("/symptoms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ description: desc, severity: sev }) });
+    $("desc").value = ""; $("sev").value = "";
+    banner("Symptom logged.", "ok");
+    const [logs, trend] = await Promise.all([api("/symptoms"), api("/trend")]);
+    renderTable(logs.logs); renderChart(trend.points);
+  } catch (e) {
+    banner(e.message, "error");           // keeps the user's input so they can retry
+    if (e.field === "description") fieldErrors({ desc: e.message });
+    if (e.field === "severity") fieldErrors({ sev: e.message });
+  } finally { $("add").disabled = false; }
+});
+$("pid").addEventListener("change", load);
+load();
+</script>
+</body>
+</html>
